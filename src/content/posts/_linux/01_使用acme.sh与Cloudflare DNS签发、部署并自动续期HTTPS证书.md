@@ -47,6 +47,14 @@ acme.sh本身可以由普通用户运行，但“能运行”不等于“整个�
 
 ## 3. 安装acme.sh
 
+DNS-01签发本身不需要root，但续期后还要把新证书写入`/etc/nginx/ssl/`并重载Nginx。对于本文的宿主机部署场景，推荐由root统一负责安装、签发、部署和定时续期，让手动操作和cron使用同一套配置和证书，也不用额外配置免密`sudo`。
+
+先进入[root登录环境](https://github.com/acmesh-official/acme.sh/wiki/sudo)，后续在服务器上的管理命令都在这个环境里执行，不需要逐条加`sudo`：
+
+```bash
+sudo -i
+```
+
 本文使用 [官方提供的在线安装脚本](https://github.com/acmesh-official/get.acme.sh)，通过`curl`下载并安装acme.sh：
 
 ```bash
@@ -55,9 +63,9 @@ curl https://get.acme.sh | sh -s email=admin@example.com
 
 其中，`email=admin@example.com`用于指定ACME账户邮箱，需要替换为自己的邮箱地址。这条命令安装的是**acme.sh客户端**，并不是把证书部署到Nginx。默认情况下，安装程序会完成三件事：
 
-1. 把程序和配置放到当前用户的`~/.acme.sh/`
+1. 把程序和配置放到`/root/.acme.sh/`
 2. 添加`acme.sh`命令别名
-3. 为当前用户创建每日运行的cron任务
+3. 为root创建每日运行的cron任务
 
 安装程序会把`acme.sh`别名写入Shell配置。当前使用Bash时，可以重新加载`~/.bashrc`，让别名在当前终端立即生效：
 
@@ -72,7 +80,7 @@ acme.sh --version
 acme.sh --help
 ```
 
-如果当前使用的不是Bash，或者配置文件没有立即生效，也可以关闭并重新打开终端。
+如果当前使用的不是Bash，或者配置文件没有立即生效，也可以退出后重新用`sudo -i`进入root登录环境。
 
 ## 4. 选择并切换证书颁发机构
 
@@ -187,8 +195,6 @@ export CF_Account_ID="替换为 Account ID"
 ```
 
 `CF_Zone_ID`和`CF_Account_ID`可以在Cloudflare对应域名的Overview页面右侧找到。首次成功调用DNS API后，acme.sh会把认证信息保存到`~/.acme.sh/account.conf`，供后续无人值守续期使用。因此应限制该文件和目录的访问权限，也不要把它复制到公开位置。
-
-<!-- TODO: 补充Cloudflare Overview页面中Zone ID和Account ID的位置截图 -->
 
 #### 5.1.3 签发根域名和泛域名证书
 
@@ -338,13 +344,13 @@ standalone模式会临时监听80端口，因此该端口不能被其他程序�
 先创建目标目录：
 
 ```bash
-sudo install -d -m 700 /etc/nginx/ssl/example.com
+install -d -m 700 /etc/nginx/ssl/example.com
 ```
 
-然后以有权写入目标目录的身份执行证书部署，明确选择对应证书：
+然后部署证书，`-d`使用签发时的主域名：
 
 ```bash
-sudo ~/.acme.sh/acme.sh --install-cert \
+acme.sh --install-cert \
   -d example.com \
   --key-file /etc/nginx/ssl/example.com/privkey.key \
   --fullchain-file /etc/nginx/ssl/example.com/fullchain.pem \
@@ -353,12 +359,12 @@ sudo ~/.acme.sh/acme.sh --install-cert \
 
 `--key-file`是私钥目标路径，`--fullchain-file`是完整证书链目标路径。**`--reloadcmd`尤其重要**：续期成功后，acme.sh会再次复制新证书并执行这个命令；如果没有reload，磁盘上的证书虽然更新了，Nginx进程仍可能继续提供旧证书。
 
-这里要注意一个容易忽略的权限问题：如果acme.sh是普通用户安装的，却临时使用`sudo`执行部署，`sudo`下的`HOME`和acme.sh配置目录可能发生变化。更稳妥的做法是从一开始就确定运行身份：
-
-- 全部由root管理：以root安装、签发、部署和创建cron，路径统一为`/root/.acme.sh`
-- 普通用户管理：以该用户安装和签发，并仅授予写入目标证书文件、执行特定reload命令所需的最小权限
-
-不要让root和普通用户各安装一套后混用cron、证书目录和账户配置，否则很容易出现“手动执行成功，定时任务却找不到证书或Token”的情况。
+> 这里要注意一个容易忽略的权限问题：如果acme.sh是普通用户安装的，却临时使用`sudo`执行部署，`sudo`下的`HOME`和acme.sh配置目录可能发生变化。更稳妥的做法是从一开始就确定运行身份：
+>
+> - 全部由root管理：以root安装、签发、部署和创建cron，路径统一为`/root/.acme.sh`
+> - 普通用户管理：以该用户安装和签发，并仅授予写入目标证书文件、执行特定reload命令所需的最小权限
+>
+> 不要让root和普通用户各安装一套后混用cron、证书目录和账户配置，否则很容易出现“手动执行成功，定时任务却找不到证书或Token”的情况。
 
 Nginx配置中引用稳定路径：
 
@@ -370,8 +376,7 @@ ssl_certificate_key /etc/nginx/ssl/example.com/privkey.key;
 修改后先检查配置，再重载服务：
 
 ```bash
-sudo nginx -t
-sudo systemctl reload nginx
+nginx -t && systemctl reload nginx
 ```
 
 ## 7. 证书续期与常用维护命令
@@ -380,22 +385,21 @@ sudo systemctl reload nginx
 
 安装acme.sh时创建的cron通常每天运行一次`acme.sh --cron`。每天执行检查不代表每天都会签发新证书：acme.sh会判断证书是否进入续期窗口，满足条件时才联系CA；如果CA提供[ARI](https://github.com/acmesh-official/acme.sh/wiki/ARI)，acme.sh也会参考CA建议的续期时间。
 
-先确认当前用户的定时任务是否存在：
+在root登录环境中确认定时任务是否存在：
 
 ```bash
 crontab -l
 ```
 
-任务一般类似下面这样，具体用户目录可能不同：
+任务一般类似下面这样，具体执行时间以实际配置为准：
 
 ```cron
-0 0 * * * "/home/user/.acme.sh"/acme.sh --cron --home "/home/user/.acme.sh" > /dev/null
+0 0 * * * "/root/.acme.sh"/acme.sh --cron --home "/root/.acme.sh" > /dev/null
 ```
 
 自动续期能否成功，取决于整条链路是否仍然可用：
 
-- cron必须属于安装并管理这套证书的同一个用户
-- `--home`必须指向正确的acme.sh目录
+- cron应由root运行，`--home`指向`/root/.acme.sh`
 - 使用DNS-01时，`account.conf`中保存的Cloudflare Token仍需有效且有权修改对应Zone
 - 使用HTTP验证时，域名解析和80端口仍需满足对应模式的要求
 - 定时任务用户必须能读取账户配置和证书私钥
@@ -406,7 +410,7 @@ crontab -l
 可以手动运行一次cron流程观察日志：
 
 ```bash
-acme.sh --cron --home ~/.acme.sh
+acme.sh --cron --home /root/.acme.sh
 ```
 
 如果证书尚未进入续期窗口，日志显示跳过续期是正常现象。
